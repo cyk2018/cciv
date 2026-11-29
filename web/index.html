@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>中国文明 · cciv — 把中国画成策略地图</title>
+  <meta name="description" content="把真实的中国画成 4X 策略地图：六边形地形、2 874 个县级单位、19 个透镜与资源图层，全部来自公开数据，精度到县。">
+  <meta name="theme-color" content="#131e2a">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='31' fill='%23120d06'/%3E%3Ccircle cx='32' cy='32' r='29' fill='%23c9a45c'/%3E%3Ccircle cx='32' cy='32' r='24' fill='%232a4d8f'/%3E%3Cpath fill='%23f8f0d8' d='M32 14l4.9 11.3 12.2 1.1-9.3 8.1 2.8 12-10.6-6.4-10.6 6.4 2.8-12-9.3-8.1 12.2-1.1z'/%3E%3C/svg%3E">
+  <!-- 社交卡片。爬虫需要绝对 URL：若部署到自己的域名，请把下面的地址换成实际站点（og:url、og:image、twitter:image、canonical）。 -->
+  <link rel="canonical" href="./">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="cciv">
+  <meta property="og:title" content="中国文明 · 策略地图">
+  <meta property="og:description" content="把真实的中国画成 4X 策略地图：六边形地形、2 874 个县级单位、19 个透镜与资源图层，数据来自第七次全国人口普查、分县地区生产总值与公开地理数据。">
+  <meta property="og:url" content="./">
+  <meta property="og:image" content="og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="中国六边形地图，带城市旗帜，策略游戏风格">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="中国文明 · 策略地图">
+  <meta name="twitter:description" content="把真实的中国画成 4X 策略地图，精度到县级单位，数据来自公开统计与地理资料。">
+  <meta name="twitter:image" content="og-image.png">
+  <meta name="twitter:image:alt" content="中国六边形地图，带城市旗帜，策略游戏风格">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand" title="中国"><span class="brand-emblem" aria-hidden="true">★</span><span class="brand-text">中国</span></div>
+    <div id="yields" class="yields" aria-label="全国产出"></div>
+    <div class="spacer"></div>
+    <div class="search" role="search">
+      <span class="search-ic" aria-hidden="true"></span>
+      <input id="search-input" type="search" placeholder="搜索县级单位与省份" autocomplete="off" spellcheck="false"
+        role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" aria-label="搜索县级单位与省份（/ 或 Ctrl K）">
+      <kbd class="search-kbd" aria-hidden="true">/</kbd>
+    </div>
+    <div id="turn" class="turn"></div>
+    <div class="tb-buttons">
+      <button id="btn-share" class="btn" aria-haspopup="dialog" aria-expanded="false" aria-label="分享当前视图" title="分享：复制链接或下载图片"></button>
+      <button id="btn-help" class="btn btn-icon" aria-label="键盘与鼠标帮助" title="帮助（?）"></button>
+      <button id="btn-pedia" class="btn" aria-label="打开年鉴" title="每个数字的含义与出处"></button>
+    </div>
+  </header>
+
+  <canvas id="map" role="img" aria-label="中国六边形地图，2 874 个县级单位"></canvas>
+
+  <div id="tooltip" class="tooltip" hidden></div>
+  <aside id="city-panel" class="panel" hidden role="region" aria-label="详情"></aside>
+
+  <div id="lens-area">
+    <div id="lens-picker" class="panel lens-picker" hidden role="dialog" aria-label="选择透镜"></div>
+    <div id="legend" class="panel legend" hidden role="group" aria-label="透镜图例"></div>
+    <div id="lens-dock" class="panel lens-dock" role="toolbar" aria-label="地图透镜">
+      <button id="btn-res" class="lens-btn res-toggle" aria-pressed="true" aria-label="在格子上显示资源（R）" title="显示或隐藏格子上的资源（R）" hidden></button>
+      <div id="lens-quick" class="lens-quick"></div>
+      <button id="btn-lenses" class="lens-btn lens-more" aria-haspopup="dialog" aria-expanded="false" aria-controls="lens-picker"></button>
+    </div>
+  </div>
+
+  <div id="minimap-wrap" class="panel"><canvas id="minimap" aria-label="小地图：点击跳转" role="img"></canvas></div>
+  <button id="btn-minimap" class="panel minimap-toggle" aria-pressed="false" aria-controls="minimap-wrap" aria-label="显示小地图"></button>
+
+  <div id="search-results" class="panel search-results" role="listbox" aria-label="搜索结果" hidden></div>
+  <div id="share-pop" class="panel share-pop" role="dialog" aria-label="分享" hidden></div>
+  <div id="yield-report" class="panel yield-report" role="dialog" aria-label="全国报告" tabindex="-1" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="announce" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <div id="pedia" class="modal" hidden>
+    <div class="modal-card panel" role="dialog" aria-modal="true" aria-label="年鉴">
+      <button class="close icon-btn" data-close aria-label="关闭年鉴">✕</button>
+      <nav id="pedia-nav" aria-label="年鉴目录"></nav>
+      <article id="pedia-body"></article>
+    </div>
+  </div>
+
+  <div id="help" class="modal" hidden>
+    <div class="help-card panel" role="dialog" aria-modal="true" aria-labelledby="help-title"></div>
+  </div>
+
+  <div id="loading">正在勘察山川……</div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

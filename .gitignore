@@ -1,0 +1,20 @@
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+*.zip
+data/raw/
+data/interim/
+data/cache/
+.DS_Store
+
+# Scratch logs from long data-fetch runs.
+work_*.log
+work/
+
+# The U.S. edition used as a structural reference; it is not part of this site.
+reference/
+
+# One-off scratch scripts from the data-collection runs; the real source modules
+# live in pipeline/sources/ and can re-fetch everything.
+tools/

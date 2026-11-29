@@ -1,0 +1,10 @@
+[project]
+name = "cciv"
+version = "1.0.0"
+description = "中国文明：把中国画成 4X 策略地图"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+
+[tool.uv]
+package = false

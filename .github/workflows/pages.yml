@@ -1,0 +1,37 @@
+name: Deploy site to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # Build the deploy bundle so the site carries the source code (web/js/app/help.js links
+      # cciv-source.zip) and ships exactly the files the release zip contains.
+      - name: Build the deploy bundle
+        run: python -m pipeline package
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/cciv
+      - id: deployment
+        uses: actions/deploy-pages@v4
