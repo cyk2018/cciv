@@ -42,7 +42,9 @@ export function install(app) {
   };
   for (const name of ["infrastructure", "military", "wonders", "trade"]) {
     if (app.data[name] !== undefined) apply(name, app.data[name]);
-    else app.loadData(name).then((d) => apply(name, d), (err) => console.warn(`map layers: ${name} failed to load`, err));
+    // These four files are fetched right after the first frame, long before the user
+    // switches a layer on, so they download at low priority and never hold up the map.
+    else app.loadData(name, { priority: "low" }).then((d) => apply(name, d), (err) => console.warn(`map layers: ${name} failed to load`, err));
   }
 
   // For debugging and the gallery: the model and switches.

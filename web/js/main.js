@@ -30,10 +30,12 @@ const { drawStatic, drawOverlay, OCEAN_BG } = mapRender;
 // fetched here as usual, so a stale list costs speed and never a broken page.
 const PREFETCH = globalThis.__prefetch || {};
 
-async function loadJSON(name, optional = false) {
+async function loadJSON(name, optional = false, priority = null) {
   try {
     if (PREFETCH[name]) return await PREFETCH[name];
-    const r = await fetch(`data/${name}.json`);
+    // "low" keeps a background file from competing with what the user is
+    // looking at: the browser gives those connections to the page first.
+    const r = await fetch(`data/${name}.json`, priority ? { priority } : undefined);
     if (!r.ok) throw new Error(`data/${name}.json: HTTP ${r.status}`);
     return await r.json();
   } catch (err) {
@@ -1197,10 +1199,10 @@ async function main() {
   // The `app` object handed to ext/*/install(app) and exposed as window.__app. See the README of this API in
   // app/api.js and the summary below; names here are a stable contract with the extensions in ext/.
   const dataLoads = new Map(); // name → Promise<data | null>
-  function loadData(name) {
+  function loadData(name, opts = {}) {
     if (!DATA_NAME.test(String(name))) return Promise.reject(new Error(`loadData: bad name "${name}"`));
     if (!dataLoads.has(name)) {
-      dataLoads.set(name, loadJSON(name, true).then((d) => {
+      dataLoads.set(name, loadJSON(name, true, opts.priority || null).then((d) => {
         app.data[name] = d ?? null;
         events.emit("data", { name, data: app.data[name] });
         return app.data[name];
@@ -1328,10 +1330,10 @@ async function main() {
   const kickEager = () => {
     if (eagerKicked) return;
     eagerKicked = true;
-    EAGER_DATA.forEach((n) => loadData(n));
+    EAGER_DATA.forEach((n) => loadData(n, { priority: "low" }));
     // The bibliography and the City View's own file are big but not needed for the first frame; they
     // arrive in the background so the map is on screen without waiting for them.
-    loadJSON("sources", true).then((list) => {
+    loadJSON("sources", true, "low").then((list) => {
       if (!list || !list.length) return;
       sources.push(...list);
       dock.refreshLegend(); // the legend now names the publisher, not the source id

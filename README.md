@@ -169,8 +169,16 @@ web/
 城市视图自己的五个字段（名次、同类县、人口序列、行业 GDP 拆分）另放在
 `cities-detail.json`，打开一个城市时才取；每个透镜的数值在
 `data/lenses/<id>.json`，点到那个透镜才取；`sources.json`（年鉴与顾问团才读）
-在首帧之后的后台取。`index.html` 里 `<link rel="modulepreload">` 列出的模块与
-关键数据由浏览器并行下载，不是一个模块一个模块地等。
+在首帧之后的后台取，而且以低优先级下载，不跟用户正在看的东西抢带宽。
+
+首屏的 JavaScript 只有一个请求：`pipeline/build/webbundle.py` 把 `main.js`
+的静态 import 图（三十四个模块）打成一个 `web/js/bundle.js`，页面用
+`<link rel="modulepreload">` 预载它，于是浏览器不再一个模块一个模块地等。
+这个变换很小：每个文件变成一个函数，import 变成运行时调用，export 变成对
+exports 对象的赋值；遇到不认得的写法会让构建失败，不会悄悄产出一个半转换
+的 bundle。`pipeline check` 会比对 bundle 里的源码指纹，源码改了没重打包就
+会报 WARN。`index.html` 里那段内联脚本排在样式表之前（样式表会挡住内联
+脚本），关键数据因此能和模块同时开跑。
 
 ## 许可
 
