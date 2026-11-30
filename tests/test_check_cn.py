@@ -17,7 +17,7 @@ class ChinaCheckCommandTests(unittest.TestCase):
         env = {**os.environ, "PYTHONPATH": "."}
         result = subprocess.run(
             [sys.executable, "-X", "utf8", "-m", "pipeline", "check"],
-            cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+            cwd=ROOT, env=env, text=True, encoding="utf-8", capture_output=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("China data contracts", result.stdout)

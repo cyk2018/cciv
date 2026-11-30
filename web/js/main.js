@@ -22,8 +22,14 @@ import { initHelp } from "./app/help.js";
 
 const { drawStatic, drawOverlay, OCEAN_BG } = mapRender;
 
+// index.html starts the critical data files downloading before this module even runs (see
+// pipeline/build/webpreload.py).  The prefetch table is only a hint: anything missing from it is
+// fetched here as usual, so a stale list costs speed and never a broken page.
+const PREFETCH = globalThis.__prefetch || {};
+
 async function loadJSON(name, optional = false) {
   try {
+    if (PREFETCH[name]) return await PREFETCH[name];
     const r = await fetch(`data/${name}.json`);
     if (!r.ok) throw new Error(`data/${name}.json: HTTP ${r.status}`);
     return await r.json();

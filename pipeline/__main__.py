@@ -80,6 +80,8 @@ def cmd_process(names):
 
 def output_path(name: str) -> Path:
     """Where a REQUIRES/PRODUCES name lives: "_x" and sources → data/interim, "x.json" → web/data."""
+    if name == "index.html":
+        return WEB / "index.html"  # the page shell, rewritten in place by the webpreload builder
     if name.startswith("_") or not name.endswith(".json"):
         return INTERIM / f"{name}.json"
     return WEB_DATA / name
