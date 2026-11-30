@@ -56,11 +56,15 @@ const SELECT_ANIM_MS = 33; // ~30 fps while a state's border highlight animates
 const isMobile = () => matchMedia("(max-width: 700px)").matches;
 
 async function main() {
-  const [world, cities, nation, lenses, sources, resources, statesData] = await Promise.all([
+  const [world, cities, nation, lenses, resources, statesData] = await Promise.all([
     loadJSON("world"), loadJSON("cities"), loadJSON("nation"),
-    loadJSON("lenses", true), loadJSON("sources", true), loadJSON("resources", true), loadJSON("states", true),
+    loadJSON("lenses", true), loadJSON("resources", true), loadJSON("states", true),
   ]);
   const lensFile = lenses && Array.isArray(lenses.lenses) ? lenses : { vintage: "", groups: [], lenses: [] };
+  // sources.json is the bibliography: a third of a megabyte of file manifests that only the Almanac and
+  // the advisors read.  It arrives in the background, after the map is on screen; until then the array
+  // is empty and the panels that name a source fall back to the source's id.
+  const sources = [];
   const w = prepareWorld(world, cities, { resources });
   const state = {
     cities, lens: null, band: null, hoverCell: -1, selectedCity: null, selectedState: null, showResources: !!w.resources,
@@ -70,6 +74,43 @@ async function main() {
   const states = Array.isArray(statesData) ? statesData : null;
   const lensById = new Map(lensFile.lenses.map((l) => [l.id, l]));
   const cityById = new Map(cities.map((c) => [c.id, c]));
+
+  // A lens' values (one number per hex) live in their own file, data/lenses/<id>.json: all nineteen of
+  // them are a third of a megabyte and the map opens on the terrain, so none is needed until a lens is
+  // picked.  The file is fetched then, and the map is coloured a moment later.
+  const lensValues = new Map(); // lens id → Promise<lens | null>
+  function ensureLensValues(lens) {
+    if (!lens || lens.values) return Promise.resolve(lens);
+    if (!lensValues.has(lens.id)) {
+      lensValues.set(lens.id, loadJSON(`lenses/${lens.id}`, true).then((doc) => {
+        if (doc && Array.isArray(doc.values)) {
+          lens.values = doc.values;
+          return lens;
+        }
+        return null;
+      }));
+    }
+    return lensValues.get(lens.id);
+  }
+
+  // The five fields only the City View reads (its national ranks, the five counties with the closest
+  // population, the census population series and the industry split of its GDP) live in their own file:
+  // they are a third of cities.json and the map does not need them.  The file arrives in the background
+  // and the City View waits for it.
+  let cityDetail = null;
+  function loadCityDetail() {
+    if (!cityDetail) {
+      cityDetail = loadData("cities-detail").then((detail) => {
+        if (!detail) return null;
+        for (const c of cities) {
+          const extra = detail[String(c.id)];
+          if (extra) Object.assign(c, extra);
+        }
+        return detail;
+      });
+    }
+    return cityDetail;
+  }
   const overlays = []; // app.registerOverlay(), sorted by z
   const staticLayers = []; // app.registerStaticLayer(), sorted by z (stable): drawn inside the cached static map
   const events = createEmitter();
@@ -102,7 +143,7 @@ async function main() {
     requestDraw();
     url.schedule();
   });
-  const pedia = initPedia({ world, nation, lenses: lensFile, sources: sources || [], w, resources, states });
+  const pedia = initPedia({ world, nation, lenses: lensFile, sources, w, resources, states });
   const help = initHelp();
 
   // --- static layer cache ----------------------------------------------------------------------------------------
@@ -497,7 +538,7 @@ async function main() {
 
   // --- lens ------------------------------------------------------------------------------------------------------
   const dock = initLensDock({
-    lenses: lensFile, sources: sources || [], w,
+    lenses: lensFile, sources, w,
     onPick: (lens) => setLens(lens),
     onBand: (band) => setBand(band),
   });
@@ -509,7 +550,23 @@ async function main() {
     requestAnimationFrame(() => { minimapQueued = false; minimap.rebuild(); });
   };
 
+  // Picking a lens whose values are still on the way colours the map a moment later; picking another
+  // lens meanwhile cancels this one.
+  let lensToken = 0;
   function setLens(lens) {
+    const token = ++lensToken;
+    if (lens && !lens.values) {
+      dock.render(lens, null); // the legend says the data is loading
+      ensureLensValues(lens).then((ready) => {
+        if (token !== lensToken || !ready) return;
+        showLens(ready);
+      });
+      return;
+    }
+    showLens(lens);
+  }
+
+  function showLens(lens) {
     const changed = lens !== state.lens;
     state.lens = lens;
     state.band = null;
@@ -1174,9 +1231,10 @@ async function main() {
   }
   Object.assign(app, {
     // data. Optional files arrive via loadData(name) (and the "data" event); see docs/DATA_CONTRACTS.md.
-    data: { world, cities, states, nation, lenses: lensFile, resources, sources: sources || [], counties: null },
+    data: { world, cities, states, nation, lenses: lensFile, resources, sources, counties: null },
     loadData,
     loadCounties: () => loadData("counties"),
+    loadCityDetail, // the City View's own fields (cities-detail.json)
     w, cam, state, cityById, lensById,
     // drawing
     requestDraw,
@@ -1269,7 +1327,20 @@ async function main() {
   // Small optional map-layer files load once the first frame is on screen (extensions can await app.loadData).
   // (A timer backs up the frame callback, which never fires while the page is in a background tab.)
   let eagerKicked = false;
-  const kickEager = () => { if (!eagerKicked) { eagerKicked = true; EAGER_DATA.forEach((n) => loadData(n)); } };
+  const kickEager = () => {
+    if (eagerKicked) return;
+    eagerKicked = true;
+    EAGER_DATA.forEach((n) => loadData(n));
+    // The bibliography and the City View's own file are big but not needed for the first frame; they
+    // arrive in the background so the map is on screen without waiting for them.
+    loadJSON("sources", true).then((list) => {
+      if (!list || !list.length) return;
+      sources.push(...list);
+      dock.refreshLegend(); // the legend now names the publisher, not the source id
+      pedia.refresh();
+    });
+    loadCityDetail();
+  };
   requestAnimationFrame(() => setTimeout(kickEager, 0));
   setTimeout(kickEager, 400);
   // Extensions load after the first frame is on its way; a missing extension folder is fine.

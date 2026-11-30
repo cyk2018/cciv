@@ -28,6 +28,7 @@ export function initPedia(data) {
   const nav = document.getElementById("pedia-nav");
   const body = document.getElementById("pedia-body");
   const srcName = (id) => data.sources?.find((s) => s.id === id)?.title || id || "";
+  let current = "About this map"; // the page on screen, so refresh() can redraw it
   let restoreFocus = null;
 
   const h2 = (ic, fb, text) => `<h2>${icon(ic, fb, { size: 24 })}<span>${esc(text)}</span></h2>`;
@@ -136,6 +137,7 @@ export function initPedia(data) {
     },
     Sources: () => `
       ${h2("pedia", "📖", "数据来源")}
+      ${data.sources?.length ? "" : `<p class="muted">正在载入数据来源…</p>`}
       ${data.sources.map((s) => `
         <h4>${esc(s.title)}</h4>
         <p>${esc(s.description)}<br>
@@ -146,6 +148,7 @@ export function initPedia(data) {
 
   const show = (name) => {
     if (!pages[name]) name = "About this map";
+    current = name;
     body.innerHTML = pages[name]();
     body.scrollTop = 0;
     nav.querySelectorAll("button").forEach((b) => {
@@ -186,6 +189,11 @@ export function initPedia(data) {
       (nav.querySelector("button.active") || card.querySelector("[data-close]"))?.focus();
     },
     close,
+    // Re-draw the open page: the bibliography arrives in the background, after the first frame.
+    refresh() {
+      if (modal.hidden) return;
+      show(current);
+    },
     get isOpen() {
       return !modal.hidden;
     },

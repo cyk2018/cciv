@@ -188,8 +188,14 @@ export function applyLens(w, lens, band = null) {
   const n = w.grid.size;
   const rgb = new Array(n);
   const dim = new Uint8Array(n);
-  if (!lens) {
-    for (let i = 0; i < n; i++) rgb[i] = w.terrainColors[i];
+  // A lens' values live in their own file and are fetched when the lens is picked; without them there
+  // is nothing to colour, so the map keeps what it shows.
+  if (!lens || !lens.values) {
+    if (!lens) {
+      for (let i = 0; i < n; i++) rgb[i] = w.terrainColors[i];
+    } else {
+      return;
+    }
   } else {
     const stops = lens.ramp.map(parseHex);
     const t = lensScale(lens);

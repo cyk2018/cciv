@@ -17,7 +17,7 @@ from ..core.store import load_interim, write_web
 from .cn_geo import county_cells, grid, projection, world
 
 REQUIRES = ["_world", "counties.json", "cities.json", "usgs_quakes_cn", "nbs_province_panel"]
-PRODUCES = ["lenses.json"]
+PRODUCES = ["lenses.json", "lenses/"]
 
 GROUPS = [
     {"id": "people", "name": "人口"},
@@ -343,6 +343,12 @@ def build() -> None:
         lens["description"] += DOMAIN_NOTE
 
     groups = [g for g in GROUPS if any(l["group"] == g["id"] for l in lenses)]
+    # A lens' values are one number per hex, and all nineteen of them are a third of a megabyte.
+    # The map opens on the terrain and needs none of them, so each lens keeps its values in its
+    # own file and the browser fetches that file when the lens is picked.
+    for lens in lenses:
+        write_web(f"lenses/{lens['id']}.json", {"id": lens["id"], "values": lens["values"]})
+        lens.pop("values", None)
     write_web("lenses.json", {
         "vintage": VINTAGE,
         "groups": groups,
@@ -372,7 +378,7 @@ def check(web_dir) -> list:
         bad("duplicate lens ids")
     groups = {g["id"] for g in doc.get("groups", [])}
     for l in lenses:
-        for key in ("id", "group", "name", "unit", "format", "scale", "ramp", "values", "description"):
+        for key in ("id", "group", "name", "unit", "format", "scale", "ramp", "description"):
             if key not in l:
                 bad("lens %r: missing %r" % (l.get("id"), key))
         if l.get("format") == "category":
@@ -382,6 +388,21 @@ def check(web_dir) -> list:
             bad("lens %r: no domain" % l.get("id"))
         if l.get("group") not in groups:
             bad("lens %r: group %r is not in groups" % (l.get("id"), l.get("group")))
-    filled = sum(1 for l in lenses for v in l["values"] if v is not None)
-    out.append(("NOTE", "lenses.json: %d lenses, %d non-null values" % (len(lenses), filled)))
+    # The values live one file per lens; every lens must have its file, with one value per hex.
+    filled = 0
+    for l in lenses:
+        vp = web_dir / "lenses" / ("%s.json" % l.get("id"))
+        if not vp.exists():
+            bad("lens %r: no lenses/%s.json" % (l.get("id"), l.get("id")))
+            continue
+        try:
+            values = json.loads(vp.read_text(encoding="utf-8")).get("values")
+        except ValueError as exc:
+            bad("lens %r: invalid values file (%s)" % (l.get("id"), exc))
+            continue
+        if not isinstance(values, list):
+            bad("lens %r: values file has no values" % l.get("id"))
+            continue
+        filled += sum(1 for v in values if v is not None)
+    out.append(("NOTE", "lenses.json: %d lenses, %d non-null values in lenses/*.json" % (len(lenses), filled)))
     return out

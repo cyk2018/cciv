@@ -165,6 +165,13 @@ web/
 数据流始终是 **source → interim → builder → web/data**。来源模块不认识六边形，
 构建器负责空间归属；`catalog_cn` 最后根据下载清单生成年鉴的数据来源页。
 
+`web/data/` 里只有一部分文件进首屏：`cities.json` 放地图与面板用得到的字段，
+城市视图自己的五个字段（名次、同类县、人口序列、行业 GDP 拆分）另放在
+`cities-detail.json`，打开一个城市时才取；每个透镜的数值在
+`data/lenses/<id>.json`，点到那个透镜才取；`sources.json`（年鉴与顾问团才读）
+在首帧之后的后台取。`index.html` 里 `<link rel="modulepreload">` 列出的模块与
+关键数据由浏览器并行下载，不是一个模块一个模块地等。
+
 ## 许可
 
 代码采用 MIT 许可，见 `LICENSE`。数据保留各发布者的许可与署名要求；转载或再

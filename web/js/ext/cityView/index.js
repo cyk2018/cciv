@@ -108,8 +108,12 @@ export async function install(app) {
     return w >= 1500 ? 470 : w >= 1100 ? 430 : Math.max(340, Math.round(w * 0.42));
   }
 
-  function show(city, { fit = true } = {}) {
+  async function show(city, { fit = true } = {}) {
     if (!city) return;
+    // The national ranks, the population series and the industry split of the GDP live in
+    // cities-detail.json; the map does not carry them, so the screen waits for that file.
+    await app.loadCityDetail?.();
+    if (app.mode !== MODE) return; // the mode was left while the file was on the way
     const same = cv.city === city && cv.dock && !cv.dock.hidden;
     cv.city = city;
     const m = buildModel(app, city);
@@ -327,7 +331,6 @@ export async function install(app) {
         app.panels.close();
         show(city);
       }
-      startAnim();
       const tip = document.getElementById("tooltip");
       if (tip) tipObserver.observe(tip, { childList: true, subtree: true, characterData: true });
     },

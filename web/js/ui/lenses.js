@@ -237,6 +237,8 @@ export function initLensDock(opts) {
   function histogram(lens) {
     if (histCache.has(lens.id)) return histCache.get(lens.id);
     const counts = new Array(BINS).fill(0);
+    // A lens whose values are still being fetched has no histogram yet.
+    if (!lens.values) return { counts, n: 0, max: 1 };
     const t = lensScale(lens);
     const owner = w.raw.owner;
     let n = 0;
@@ -274,6 +276,7 @@ export function initLensDock(opts) {
     const key = `cat:${l.id}`;
     if (histCache.has(key)) return histCache.get(key);
     const counts = new Array(l.categories.length).fill(0);
+    if (!l.values) return counts;
     const owner = w.raw.owner;
     for (let i = 0; i < l.values.length; i++) {
       const v = l.values[i];
@@ -340,6 +343,16 @@ export function initLensDock(opts) {
       return;
     }
     const l = localizeLens(active);
+    // A lens' values live in their own file (data/lenses/<id>.json) and are fetched when the lens is
+    // picked; until they arrive the legend says so instead of drawing an empty histogram.
+    if (!l.values) {
+      legend.hidden = false;
+      legend.innerHTML = `
+        <div class="lg-head"><span class="lg-ic">${glyph(l, 18)}</span><span class="title">${esc(l.name)}</span></div>
+        <div class="desc">${esc(l.description || l.unit || "")}</div>
+        <div class="lg-hint" aria-live="polite">正在载入数据…</div>`;
+      return;
+    }
     if (isCategorical(l)) return renderCategoricalLegend(l);
     const ticks = [0, 0.25, 0.5, 0.75, 1]
       .map((t, k) => `<span style="left:${t * 100}%;transform:translateX(-${t * 100}%)">${esc(formatLensTick(l, t, k))}</span>`)
@@ -502,10 +515,16 @@ export function initLensDock(opts) {
   return {
     // Called by main whenever the lens changes (band is reset by main at the same time).
     render(lens, b = null) {
-    active = lens;
+      active = lens;
       band = b;
       renderQuick();
       if (!picker.hidden) renderPicker();
+      renderLegend();
+      showBand();
+    },
+    // Re-draw the legend in place: the source list arrives late, so its source line changes.
+    refreshLegend() {
+      if (!active) return;
       renderLegend();
       showBand();
     },

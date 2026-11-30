@@ -16,12 +16,18 @@ from . import cn_common
 from .cn_geo import county_cells, grid, land_cell_for, projection, world
 
 REQUIRES = ["_world", "datav_boundaries_cn", "census_county_2020", "county_gdp"]
-PRODUCES = ["cities.json"]
+PRODUCES = ["cities.json", "cities-detail.json"]
 
 YEAR = 2024
 # The seat of the State Council sits in 东城区; marking every Beijing district as
 # "capital" would put the capitol landmark on 16 city tiles at once.
 CAPITAL_CODE = "110101"
+
+# Five fields of a city record that only the City View screen reads (its rank in the national
+# tables, the five counties with the closest population, the census population series and the
+# industry split of its GDP).  They are a third of cities.json, and the map's first paint does
+# not need them, so they live in their own file and are fetched when a city is opened.
+DETAIL_FIELDS = ("ranks", "peers", "pop_series", "gdp_by_industry", "gdp_estimated")
 
 
 def build() -> None:
@@ -146,7 +152,13 @@ def build() -> None:
         scored = sorted(((abs(math.log(p / max(q, 1))), cid) for q, cid in pops if cid != c["id"]))
         c["peers"] = [cid for _, cid in scored[:5]]
 
+    # The City View's fields move out of the map's city list.
+    detail = {}
+    for c in cities:
+        detail[c["id"]] = {k: c.pop(k) for k in DETAIL_FIELDS if k in c}
+
     write_web("cities.json", cities)
+    write_web("cities-detail.json", detail)
     save_interim("_cities", {"cities": cities, "year": YEAR})
 
 
