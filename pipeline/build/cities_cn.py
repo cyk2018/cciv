@@ -16,7 +16,7 @@ from . import cn_common
 from .cn_geo import county_cells, grid, land_cell_for, projection, world
 
 REQUIRES = ["_world", "datav_boundaries_cn", "census_county_2020", "county_gdp"]
-PRODUCES = ["cities.json", "cities-detail.json"]
+PRODUCES = ["cities.json", "cities-detail.json", "jobs.json"]
 
 YEAR = 2024
 # The seat of the State Council sits in 东城区; marking every Beijing district as
@@ -157,8 +157,19 @@ def build() -> None:
     for c in cities:
         detail[c["id"]] = {k: c.pop(k) for k in DETAIL_FIELDS if k in c}
 
-    write_web("cities.json", cities)
+    # The employment table (where residents work) is half of cities.json, and only the detail screens read
+    # it: the city panel's industry list, the City View's specialisation and the advisors' economy view.
+    # It moves to its own file, which the app fetches after the first frame, so the map's own data — the
+    # part every visitor needs — stays small.  The industry order travels with the numbers, so the file
+    # says which column is which industry.
+    job_rows = {}
+    for c in cities:
+        jobs = c.get("jobs") or {}
+        job_rows[c["id"]] = [int(jobs.get(k) or 0) for k in cn_common.INDUSTRIES]
+
+    write_web("cities.json", [{k: v for k, v in c.items() if k != "jobs"} for c in cities])
     write_web("cities-detail.json", detail)
+    write_web("jobs.json", {"industries": list(cn_common.INDUSTRIES), "jobs": job_rows})
     save_interim("_cities", {"cities": cities, "year": YEAR})
 
 

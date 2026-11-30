@@ -113,6 +113,33 @@ async function main() {
     }
     return cityDetail;
   }
+
+  // The employment table (where residents work) is half of cities.json, and only the detail screens read
+  // it: the city panel's industry list, the City View's specialisation, the advisors' economy view.  It
+  // lives in its own file (data/jobs.json) that the app fetches after the first frame, and the rows are
+  // written back onto the city records when they arrive, so the screens that read city.jobs keep working.
+  let jobRows = null;
+  let jobsLoaded = false;
+  function loadJobs() {
+    if (!jobRows) {
+      jobRows = loadData("jobs", { priority: "low" }).then((doc) => {
+        if (!doc || !doc.jobs) return null;
+        const keys = doc.industries || Object.keys(nation.industries || {});
+        for (const c of cities) {
+          const row = doc.jobs[c.id];
+          if (!row) continue;
+          const table = {};
+          keys.forEach((k, i) => { table[k] = row[i] || 0; });
+          c.jobs = table;
+        }
+        jobsLoaded = true;
+        // The map banners carry a city-type badge read from this table: draw them again.
+        requestDraw();
+        return doc;
+      }).catch(() => null); // a missing file must never keep the city panel from opening
+    }
+    return jobRows;
+  }
   const overlays = []; // app.registerOverlay(), sorted by z
   const staticLayers = []; // app.registerStaticLayer(), sorted by z (stable): drawn inside the cached static map
   const events = createEmitter();
@@ -614,7 +641,11 @@ async function main() {
     if (!city) return clearSelection();
     state.selectedCity = city;
     state.selectedState = null;
-    app.panels.city(city, panelCtx());
+    // The panel's industry list reads the employment table.  It is fetched in the background right after
+    // the first frame, so it is usually already there; if it is not, the panel waits for it rather than
+    // showing an empty industry list.
+    if (jobsLoaded) app.panels.city(city, panelCtx());
+    else loadJobs().then(() => { if (state.selectedCity === city) app.panels.city(city, panelCtx()); });
     if (fly && city.cell != null) focusCity(city);
     announce(`已选中 ${city.name}。${city.full || ""}`);
     afterSelect();
@@ -1235,6 +1266,7 @@ async function main() {
     loadData,
     loadCounties: () => loadData("counties"),
     loadCityDetail, // the City View's own fields (cities-detail.json)
+    loadJobs, // the employment table (data/jobs.json), fetched after the first frame
     w, cam, state, cityById, lensById,
     // drawing
     requestDraw,
@@ -1330,6 +1362,10 @@ async function main() {
   const kickEager = () => {
     if (eagerKicked) return;
     eagerKicked = true;
+    // The employment table and the City View's own fields are the first things a visitor is likely to
+    // ask for (a city's industries, its national ranks), so they go before the map-art files.
+    loadJobs();
+    loadCityDetail();
     EAGER_DATA.forEach((n) => loadData(n, { priority: "low" }));
     // The bibliography and the City View's own file are big but not needed for the first frame; they
     // arrive in the background so the map is on screen without waiting for them.
@@ -1339,7 +1375,6 @@ async function main() {
       dock.refreshLegend(); // the legend now names the publisher, not the source id
       pedia.refresh();
     });
-    loadCityDetail();
   };
   requestAnimationFrame(() => setTimeout(kickEager, 0));
   setTimeout(kickEager, 400);

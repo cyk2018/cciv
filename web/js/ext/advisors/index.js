@@ -65,7 +65,11 @@ export function install(app) {
   const tip = createMapTip();
   const canvas = document.getElementById("map");
 
-  const ensureData = () => (dataP ??= app.loadCounties().catch(() => null).then(() => (data = buildData(app))));
+  // The advisors' tables read the cities' employment table, so it has to be there before the data is
+  // built (it is fetched in the background right after the first frame).
+  const ensureData = () => (dataP ??= app.loadCounties().catch(() => null)
+    .then(() => app.loadJobs?.())
+    .then(() => (data = buildData(app))));
 
   // --- top-bar button ---------------------------------------------------------------------------------------------
   const btn = app.ui.addTopButton({

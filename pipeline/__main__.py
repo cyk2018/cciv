@@ -171,7 +171,9 @@ def cmd_list():
         print(f"  {s.id:20} {s.info.title}")
     print("builders (in order):")
     for name, mod in BUILDERS.items():
-        print(f"  {name:20} needs {', '.join(mod.REQUIRES) or '-'}")
+        # The web builders (the bundle, the preload block) have no upstream data: they read the app's
+        # own sources, so they carry no REQUIRES.
+        print(f"  {name:20} needs {', '.join(getattr(mod, 'REQUIRES', [])) or '-'}")
 
 
 def cmd_serve(port=8765):

@@ -15,7 +15,7 @@ from .build import BUILDERS
 from .core.paths import WEB_DATA
 
 REQUIRED = (
-    "world.json", "cities.json", "cities-detail.json", "states.json", "nation.json", "lenses.json",
+    "world.json", "cities.json", "cities-detail.json", "jobs.json", "states.json", "nation.json", "lenses.json",
     "sources.json", "counties.json", "citizens.json", "districts.json",
     "disasters.json", "infrastructure.json", "military.json", "trade.json",
     "wonders.json", "resources.json",
@@ -28,6 +28,8 @@ MILITARY_TIERS = {"major", "base", "site"}
 FIGURES = {"age": 10, "education": 10, "workforce": 12}
 # The fields of a city record that only the City View reads; they live in cities-detail.json.
 CITY_DETAIL_FIELDS = ("ranks", "peers", "pop_series", "gdp_by_industry", "gdp_estimated")
+# The employment table (where residents work) is a file of its own; the map's city list must not carry it.
+CITY_OWN_FIELDS = CITY_DETAIL_FIELDS + ("jobs",)
 
 PROVINCES = 34
 COUNTIES = 2874
@@ -211,6 +213,29 @@ def check_cities(report: Report, cities: object, world_context: dict[str, object
     bad = [cid for cid, row in detail.items()
            if not isinstance(row, dict) or not all(f in row for f in CITY_DETAIL_FIELDS)]
     report.expect(not bad, "cities-detail.json: every entry has the City View's fields")
+
+
+def check_jobs(report: Report, doc: object, cities: object) -> None:
+    """jobs.json — the employment table (where residents work), one row of industry counts per city."""
+    if not isinstance(doc, dict):
+        report.fail("jobs.json: expected an object")
+        return
+    industries = doc.get("industries")
+    rows = doc.get("jobs")
+    if not isinstance(industries, list) or not industries or not all(isinstance(k, str) for k in industries):
+        report.fail("jobs.json: needs {industries: [key, …], jobs: {city id: [counts]}}")
+        return
+    if not isinstance(rows, dict):
+        report.fail("jobs.json: jobs must be an object keyed by city id")
+        return
+    bad = [cid for cid, row in rows.items()
+           if not isinstance(row, list) or len(row) != len(industries)
+           or not all(is_number(value) and value >= 0 for value in row)]
+    report.expect(not bad, f"jobs.json: every row has {len(industries)} industry counts")
+    ids = {str(row.get("id")) for row in cities if isinstance(row, dict)} if isinstance(cities, list) else set()
+    report.expect(set(rows) == ids, "jobs.json: one row per county-level city")
+    carried = sorted({f for row in cities if isinstance(row, dict) for f in ("jobs",) if f in row})
+    report.expect(not carried, "cities.json: carries no employment table of its own")
 
 
 def check_counties(report: Report, counties: object, world_context: dict[str, object] | None) -> None:
@@ -417,6 +442,7 @@ def main() -> int:
     cities = docs.get("cities.json")
     check_states(report, states, world_context)
     check_cities(report, cities, world_context, docs.get("cities-detail.json"))
+    check_jobs(report, docs.get("jobs.json"), cities)
     check_counties(report, docs.get("counties.json"), world_context)
     check_nation(report, docs.get("nation.json"))
     source_ids = {item.get("id") for item in docs.get("sources.json", []) if isinstance(item, dict) and item.get("id")}

@@ -114,6 +114,10 @@ export async function install(app) {
     // cities-detail.json; the map does not carry them, so the screen waits for that file.
     await app.loadCityDetail?.();
     if (app.mode !== MODE) return; // the mode was left while the file was on the way
+    // The employment table (where residents work) lives in its own file as well; the screen's industry
+    // section reads it.
+    await app.loadJobs?.();
+    if (app.mode !== MODE) return; // the mode was left while that file was on the way
     const same = cv.city === city && cv.dock && !cv.dock.hidden;
     cv.city = city;
     const m = buildModel(app, city);
