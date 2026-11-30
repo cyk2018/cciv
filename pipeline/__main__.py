@@ -82,6 +82,8 @@ def output_path(name: str) -> Path:
     """Where a REQUIRES/PRODUCES name lives: "_x" and sources → data/interim, "x.json" → web/data."""
     if name == "index.html":
         return WEB / "index.html"  # the page shell, rewritten in place by the webpreload builder
+    if name.endswith(".js"):
+        return WEB / name  # a file in web/js/, rewritten in place by the webbundle builder
     if name.endswith("/"):
         return WEB_DATA / name  # a folder of web/data files (e.g. "lenses/")
     if name.startswith("_") or not name.endswith(".json"):
@@ -132,7 +134,16 @@ def is_stale(mod: ModuleType) -> bool:
     if not all(p.exists() for p in inputs):
         return True  # let build() fail with its own clear message
     inputs += helper_files(Path(mod.__file__))
+    inputs += [p for p in extra_inputs(mod) if p.exists()]
     return max((p.stat().st_mtime for p in inputs), default=0) >= min(p.stat().st_mtime for p in outs)
+
+
+def extra_inputs(mod: ModuleType) -> list[Path]:
+    """Files a builder watches beyond the interim data (e.g. the JS sources of the bundle)."""
+    fn = getattr(mod, "INPUTS", None)
+    if not callable(fn):
+        return []
+    return [Path(p) for p in fn()]
 
 
 def cmd_build(names, force=False, with_deps=False, builders=None):

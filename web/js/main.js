@@ -19,6 +19,9 @@ import { resourceFilterSig, layerActive, layerError, Z as LAYER_Z } from "./rend
 import { installExtensions } from "./ext/index.js";
 import { initShare } from "./app/share.js";
 import { initHelp } from "./app/help.js";
+// render/snapshot.js draws a whole view into any canvas.  It is a static import so that it travels
+// inside the bundle: as a dynamic import it was a separate request the map waited for at boot.
+import { renderToCanvas } from "./render/snapshot.js";
 
 const { drawStatic, drawOverlay, OCEAN_BG } = mapRender;
 
@@ -43,9 +46,6 @@ async function loadJSON(name, optional = false) {
 // others only when something asks for them (app.loadData(name)). A missing file (404) loads as null.
 const EAGER_DATA = ["infrastructure", "military", "wonders", "trade"];
 const DATA_NAME = /^[a-z0-9_-]+$/;
-
-// render/snapshot.js draws a whole view into any canvas; optional, with a local fallback.
-const snapshotModule = import("./render/snapshot.js").catch(() => null);
 
 const PANEL_W = 394; // city panel width + margins (css #city-panel)
 const TOPBAR_H = 40;
@@ -120,8 +120,6 @@ async function main() {
   const modes = createModes(app);
   events.on("mode", () => hideTooltip()); // a stale tooltip must not float over a mode's panels
   let ui = null;
-  const snapshot = await snapshotModule;
-
   const canvas = document.getElementById("map");
   const ctx = canvas.getContext("2d");
   const cam = new Camera(world.width, world.height);
@@ -789,8 +787,8 @@ async function main() {
     c.fillRect(0, 0, W, H);
     // Map first, then a vignette that sinks any off-world fog at the frame edges into deep water, then banners.
     const s = snap.scale;
-    if (typeof snapshot?.renderToCanvas === "function") {
-      snapshot.renderToCanvas(target, snap, w, shot, nation, {
+    if (typeof renderToCanvas === "function") {
+      renderToCanvas(target, snap, w, shot, nation, {
         banners: false, dpr: k, scale: s, x: snap.x, y: snap.y, app, overlays: overlays.filter((o) => o.snapshot && (o.z ?? 0) < 100),
         staticLayers: staticLayers.filter((l) => l.snapshot !== false),
       });
