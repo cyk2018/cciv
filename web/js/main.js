@@ -45,7 +45,7 @@ async function loadJSON(name, optional = false, priority = null) {
   }
 }
 
-// Optional data files (docs/DATA_CONTRACTS.md). Small map-layer files are fetched right after the first frame; the
+// Optional data files (pipeline/check_cn.py holds the contract). Small map-layer files are fetched right after the first frame; the
 // others only when something asks for them (app.loadData(name)). A missing file (404) loads as null.
 const EAGER_DATA = ["infrastructure", "military", "wonders", "trade"];
 const DATA_NAME = /^[a-z0-9_-]+$/;
@@ -1292,7 +1292,7 @@ async function main() {
     return true;
   }
   Object.assign(app, {
-    // data. Optional files arrive via loadData(name) (and the "data" event); see docs/DATA_CONTRACTS.md.
+    // data. Optional files arrive via loadData(name) (and the "data" event); see pipeline/check_cn.py.
     data: { world, cities, states, nation, lenses: lensFile, resources, sources, counties: null },
     loadData,
     loadCounties: () => loadData("counties"),

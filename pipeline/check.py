@@ -1,6 +1,9 @@
-"""Validate web/data/*.json against docs/DATA_CONTRACTS.md (v2) and report data quality.
+"""Validate web/data/*.json against the national data contract and report data quality.
 
     uv run python -m pipeline check
+
+The contract itself lives in pipeline/check_cn.py (the national checks that
+guard the shipped files) and the field-level rules in each build module.
 
 Part 1 checks each file's shape: required keys, types, per-cell array lengths
 and value ranges, cross references (lens sources, resource types, state order).
@@ -964,7 +967,7 @@ def run(web_dir: Path = WEB_DATA, interim_dir: Path = INTERIM, quiet: bool = Fal
     instead; [] to skip part 3.
     """
     r = Report(quiet)
-    r.section("contracts (docs/DATA_CONTRACTS.md v2)")
+    r.section("contracts (pipeline/check_cn.py)")
     docs = {name: _load(r, web_dir, name, True) for name in REQUIRED}
     docs.update({name: _load(r, web_dir, name, False) for name in OPTIONAL})
     ctx = check_world(r, docs["world.json"]) if docs["world.json"] is not None else None
