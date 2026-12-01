@@ -1552,7 +1552,11 @@ export function drawCityTile(ctx, city, x, y, R, opts = {}) {
   const { Rpx = R, s = 1, stateColor = [200, 200, 200] } = opts;
   const seed = opts.seed ?? city.cell ?? 0;
   const col = stateColor;
+  // warmOnly: only make sure the sprite is in the cache (painting it is the expensive part), draw nothing. A
+ // repaint in strips uses it to spread the painting of the city tiles over the frames (see render/map.js).
+  const warmOnly = !!opts.warmOnly;
   if (cityIsDot(city, Rpx)) {
+    if (warmOnly) return;
     drawCityDot(ctx, x, y, R, { Rpx, s, stateColor: col, capital: isCapital(city), population: city.population });
     return;
   }
@@ -1565,7 +1569,7 @@ export function drawCityTile(ctx, city, x, y, R, opts = {}) {
   const kB = bucket(kDev, 6); // ≤ 12% downscale when blitted
   const flat = m && !m.b && !m.c;
   const isBig = !flat || R * kB > MAX_SPRITE_RPX;
-  if (isBig && ctx.canvas && flat) {
+  if (isBig && ctx.canvas && flat && !warmOnly) {
     // Big tiles are painted directly or into the small big-sprite cache: skip one that lands wholly off the canvas
     // (the caller's margin around the viewport, and warmSprites' tiny scratch canvas, where every stamp is
     // off-canvas), so it neither costs a paint nor pushes the visible tiles out of the cache.
@@ -1583,6 +1587,7 @@ export function drawCityTile(ctx, city, x, y, R, opts = {}) {
     const paint = (g, k) => paintTile(g, city, R, RpxB, k, detail, col, seed, capital);
     sp = isBig ? getSprite(bigSpriteCache, key, kS, R, paint, BIG_KEEP_MS) : getSprite(spriteCache, key, kS, R, paint);
   }
+  if (warmOnly) return; // the sprite is in the cache now; it is stamped later, in its place
   if (!sp) {
     ctx.save();
     ctx.translate(x, y);

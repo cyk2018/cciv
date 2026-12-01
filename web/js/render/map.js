@@ -88,6 +88,21 @@ function layerOpts(ctx, vp, w, opts, extra) {
  *                   app.registerStaticLayer in main.js), drawn at their z among the steps below (see Z)
  *   app             handed to the layers as o.app
  *   snapshot        true when drawing a share image (layers see o.snapshot)
+ *   phase           which part of the map to draw: "all" (the default: the whole map in one go) or one of
+ *                   "flat" (ocean, water tiles, the water blend), "texture" (the ocean pattern), "wglyphs" (the
+ *                   water decoration), "land" (the land tiles), "edge" (the shaded rim of the dimmed cells),
+ *                   "grid" (the hex grid), "glyphs" (the terrain art) and "over" (rivers, borders, cities, fog,
+ *                   resources, place names and the registered layers). A repaint that runs in strips draws the
+ *                   phases strip by strip; the picture is the same as one "all" call.
+ *   band            {r0, r1}: the cell rows this call may draw. A strip passes the rows it covers plus a margin,
+ *                   so the art that spills over the seam is drawn by both strips.
+ *   rect            {x0, y0, x1, y1}: the part of the canvas this call fills (device px). A strip fills only its
+ *                   own band: the background and the ocean pattern are anchored to the world, so the band gets the
+ *                   same pixels as the whole canvas would.
+ *   shoreCells      the cells the shore pass covers. A repaint in strips paints the water in several pieces, so
+ *                   it hands the cells over instead of letting the water art queue them.
+ *   layerZMin/Max   the z range of the registered layers this call draws; each layer is drawn exactly once
+ *   fillBg          false to leave the ocean background alone (a strip fills its own background once)
  *
  * A layer's draw(ctx, vp, w, o) starts in world units (km; o.screen() / o.world() switch transforms) with ctx saved
  * and restored around it. o = {Rpx, s, dpr, lod, lens, selectedCity, showResources, snapshot, app, cells, range,
@@ -100,7 +115,18 @@ export function drawStatic(ctx, vp, w, opts) {
   const Rpx = R * s;
   const lod = lodFor(Rpx);
   const W = w.raw.width, H = w.raw.height;
-  const { r0, r1, c0, c1 } = grid.range(vp.x0, vp.y0, vp.x1, vp.y1);
+  const view = grid.range(vp.x0, vp.y0, vp.x1, vp.y1);
+  const phase = opts.phase || "all";
+  const all = phase === "all";
+  // "strip" does every step of a strip in one go, in the same order as a one-shot paint: the caller pays the
+  // setup (the visible cells, the layer list) once per strip instead of once per step.
+  const STRIP_STEPS = new Set(["flat", "texture", "wglyphs", "land", "edge", "grid", "glyphs"]);
+  const want = (p) => all || phase === p || (phase === "strip" && STRIP_STEPS.has(p));
+  // A strip of the map: the caller clips the canvas to the strip and passes the rows it may touch.
+  const band = opts.band || null;
+  const r0 = band ? Math.max(view.r0, band.r0) : view.r0;
+  const r1 = band ? Math.min(view.r1, band.r1) : view.r1;
+  const { c0, c1 } = view;
   const worldT = () => ctx.setTransform(dpr * s, 0, 0, dpr * s, -vp.x0 * dpr * s, -vp.y0 * dpr * s);
 
   const T = opts.timings; // optional {section: ms} for profiling
@@ -111,9 +137,13 @@ export function drawStatic(ctx, vp, w, opts) {
     T[name] = (T[name] || 0) + t - tMark;
     tMark = t;
   };
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = OCEAN_BG;
-  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  if (opts.fillBg !== false) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = OCEAN_BG;
+    const rect = opts.rect;
+    if (rect) ctx.fillRect(rect.x0, rect.y0, rect.x1 - rect.x0, rect.y1 - rect.y0);
+    else ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  }
   worldT();
 
   // Visible cells, row by row.
@@ -121,7 +151,11 @@ export function drawStatic(ctx, vp, w, opts) {
   for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) cells.push(r * grid.cols + c);
 
   // Registered static layers, by z (stable), drawn by upTo(z) before each built-in step.
-  const layers = (opts.layers || []).filter((l) => layerActive(l, Rpx)).sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+  const zMin = opts.layerZMin ?? -Infinity;
+  const zMax = opts.layerZMax ?? Infinity;
+  const layers = (opts.layers || [])
+    .filter((l) => layerActive(l, Rpx) && (l.z ?? 0) >= zMin && (l.z ?? 0) < zMax)
+    .sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
   let nextLayer = 0;
   let lo = null;
   const upTo = (z) => {
@@ -140,7 +174,6 @@ export function drawStatic(ctx, vp, w, opts) {
     }
     worldT();
   };
-  upTo(Z.WATER);
 
   // Corners grown by ~0.7px so neighbouring fills overlap (no seams).
   const grow = (R + 0.7 / s) / R;
@@ -155,76 +188,100 @@ export function drawStatic(ctx, vp, w, opts) {
   };
 
   // 1. Water tiles, then the water art (texture, per-cell decoration, coast foam).
-  for (const i of cells) if (w.water[i]) tile(i);
-  drawWater(ctx, vp, w, cells, { Rpx, s, lod });
-  lap("water");
+  if (want("flat")) {
+    upTo(Z.WATER);
+    for (const i of cells) if (w.water[i]) tile(i);
+    drawWater(ctx, vp, w, cells, { Rpx, s, lod, part: "blend" });
+    lap("water");
+  }
+  if (want("texture")) {
+    drawWater(ctx, vp, w, cells, { Rpx, s, lod, part: "texture", rect: opts.rect });
+    lap("water");
+  }
+  if (want("wglyphs")) {
+    // The rows of the view, not of the band: the shelf glow of a coast cell reaches its ocean neighbour, which may
+    // lie in another row.
+    drawWater(ctx, vp, w, cells, { Rpx, s, lod, part: "glyphs", drawnRows: { r0: view.r0, r1: view.r1 } });
+    lap("water");
+  }
 
   // 2. Land tiles.
-  upTo(Z.LAND);
-  for (const i of cells) if (!w.water[i]) tile(i);
-  lap("land");
-  if (w.dim) drawBandEdge(ctx, w, r0, r1, c0, c1, s);
+  if (want("land")) {
+    upTo(Z.LAND);
+    for (const i of cells) if (!w.water[i]) tile(i);
+    lap("land");
+  }
+  if (want("edge")) {
+    if (w.dim) drawBandEdge(ctx, w, r0, r1, c0, c1, s);
+    lap("land");
+  }
 
   // 3. Hex grid lines once hexes are big enough to read.
-  upTo(Z.GRID);
-  if (Rpx > 11) {
-    ctx.beginPath();
-    for (const i of cells) {
-      if (w.water[i]) continue; // open water and lakes read as one surface, without the grid
-      const x = grid.cx(i), y = grid.cy(i);
-      // Each cell draws its NE, E-side and SE edges (corners 5→0→1→2); together they cover every edge once.
-      ctx.moveTo(x + grid.corners[5][0], y + grid.corners[5][1]);
-      for (const k of [0, 1, 2]) ctx.lineTo(x + grid.corners[k][0], y + grid.corners[k][1]);
+  if (want("grid")) {
+    upTo(Z.GRID);
+    if (Rpx > 11) {
+      ctx.beginPath();
+      for (const i of cells) {
+        if (w.water[i]) continue; // open water and lakes read as one surface, without the grid
+        const x = grid.cx(i), y = grid.cy(i);
+        // Each cell draws its NE, E-side and SE edges (corners 5→0→1→2); together they cover every edge once.
+        ctx.moveTo(x + grid.corners[5][0], y + grid.corners[5][1]);
+        for (const k of [0, 1, 2]) ctx.lineTo(x + grid.corners[k][0], y + grid.corners[k][1]);
+      }
+      ctx.lineJoin = "miter";
+      ctx.lineCap = "butt";
+      ctx.strokeStyle = `rgba(0,0,0,${Math.min(0.14, (Rpx - 11) * 0.012)})`;
+      ctx.lineWidth = 1 / s;
+      ctx.stroke();
     }
-    ctx.lineJoin = "miter";
-    ctx.lineCap = "butt";
-    ctx.strokeStyle = `rgba(0,0,0,${Math.min(0.14, (Rpx - 11) * 0.012)})`;
-    ctx.lineWidth = 1 / s;
-    ctx.stroke();
+    lap("grid");
   }
 
   // 4. Biome + relief glyphs (terrain view only, readable sizes only).
-  lap("grid");
-  upTo(Z.GLYPHS);
-  if (!opts.lens && Rpx > GLYPHS_MIN_RPX) drawTerrainGlyphs(ctx, cells, w, { Rpx, s, lod });
-  lap("glyphs");
+  if (want("glyphs")) {
+    upTo(Z.GLYPHS);
+    if (!opts.lens && Rpx > GLYPHS_MIN_RPX) drawTerrainGlyphs(ctx, cells, w, { Rpx, s, lod });
+    lap("glyphs");
+  }
 
   // 5. Rivers and borders, clipped to the world rectangle.
-  upTo(Z.RIVERS_BORDERS);
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, 0, W, H);
-  ctx.clip();
-  drawRivers(ctx, w, { s, Rpx, lod, lens: !!opts.lens });
-  drawBorders(ctx, w, s, Rpx, !!opts.lens);
-  ctx.restore();
+  if (want("over")) {
+    upTo(Z.RIVERS_BORDERS);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, W, H);
+    ctx.clip();
+    drawRivers(ctx, w, { s, Rpx, lod, lens: !!opts.lens, shoreCells: opts.shoreCells || null });
+    drawBorders(ctx, w, s, Rpx, !!opts.lens);
+    ctx.restore();
 
-  // 6. City tiles.
-  lap("rivers+borders");
-  upTo(Z.CITIES);
-  drawCityTiles(ctx, w, Rpx, s, lod, opts.selectedCity || null, vp);
-  lap("cities");
+    // 6. City tiles.
+    lap("rivers+borders");
+    upTo(Z.CITIES);
+    drawCityTiles(ctx, w, Rpx, s, lod, opts.selectedCity || null, vp);
+    lap("cities");
 
-  // 7. Sea mist around the edges of the known world.
-  upTo(Z.FOG);
-  if (opts.edgeFog !== false) drawEdgeFog(ctx, vp, W, H);
-  lap("fog");
+    // 7. Sea mist around the edges of the known world.
+    upTo(Z.FOG);
+    if (opts.edgeFog !== false) drawEdgeFog(ctx, vp, W, H);
+    lap("fog");
 
-  // 8. Screen-space bits: resources, then the big state names.
-  upTo(Z.RESOURCES);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const placed = opts.showResources && w.resources ? drawResources(ctx, vp, w, r0, r1, c0, c1, Rpx, opts.resourceFilter) : [];
-  if (opts.hits) opts.hits.resources = placed;
-  lap("resources");
-  upTo(Z.LABELS);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  if (opts.labels !== false) drawStateLabels(ctx, vp, w, Rpx);
-  lap("labels");
-  upTo(Infinity);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // 8. Screen-space bits: resources, then the big state names.
+    upTo(Z.RESOURCES);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const placed = opts.showResources && w.resources ? drawResources(ctx, vp, w, r0, r1, c0, c1, Rpx, opts.resourceFilter) : [];
+    if (opts.hits) opts.hits.resources = placed;
+    lap("resources");
+    upTo(Z.LABELS);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (opts.labels !== false) drawStateLabels(ctx, vp, w, Rpx);
+    lap("labels");
+    upTo(Infinity);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
 }
 
-function drawCityTiles(ctx, w, Rpx, s, lod, selectedCity, vp) {
+function drawCityTiles(ctx, w, Rpx, s, lod, selectedCity, vp, opts = {}) {
   const { grid } = w;
   const R = grid.R;
   // Only cities near the viewport: every tile is a cached sprite, and painting sprites for the whole country at a
@@ -237,7 +294,9 @@ function drawCityTiles(ctx, w, Rpx, s, lod, selectedCity, vp) {
       if (x < vp.x0 - m || x > vp.x1 + m || y < vp.y0 - m || y > vp.y1 + m) continue;
     }
     const stateColor = w.stateColor[w.raw.owner[cell]] || [200, 200, 200];
-    drawCityTile(ctx, city, grid.cx(cell), grid.cy(cell), R, { Rpx, s, lod, stateColor, seed: cell, selected: city === selectedCity });
+    drawCityTile(ctx, city, grid.cx(cell), grid.cy(cell), R, {
+      Rpx, s, lod, stateColor, seed: cell, selected: city === selectedCity, warmOnly: opts.warmOnly,
+    });
   }
   // Big metros spill their mid-rise blocks into the most built-up neighbouring hexes, so a skyline reads as a
   // cluster across several hexes rather than one tower hex in a ring of suburbs.
@@ -246,7 +305,7 @@ function drawCityTiles(ctx, w, Rpx, s, lod, selectedCity, vp) {
     const x = grid.cx(cell), y = grid.cy(cell);
     if (vp && (x < vp.x0 - m || x > vp.x1 + m || y < vp.y0 - m || y > vp.y1 + m)) continue;
     const stateColor = w.stateColor[w.raw.owner[cell]] || [200, 200, 200];
-    drawCityTile(ctx, spill, x, y, R, { Rpx, s, lod, stateColor, seed: cell });
+    drawCityTile(ctx, spill, x, y, R, { Rpx, s, lod, stateColor, seed: cell, warmOnly: opts.warmOnly });
   }
 }
 
@@ -256,7 +315,9 @@ function drawCityTiles(ctx, w, Rpx, s, lod, selectedCity, vp) {
  * Warm the sprite caches for a render of `vp` without drawing anything that matters: paints the terrain-glyph and
  * city-tile sprites that drawStatic() would need at vp.s, so the first real render at that zoom is mostly blits.
  * `ctx` should be a small scratch canvas (the sprites are sized from ctx's transform, not its canvas, and every
- * stamp lands off-canvas). opts: {lens, selectedCity, layers, app}: registered layers with a warm(ctx, vp, w, o)
+ * stamp lands off-canvas). opts: {lens, selectedCity, layers, app, warmOnly}: with warmOnly the sprites are only
+ * painted, never stamped (a repaint in strips warms one band per frame and stamps the band itself). Registered
+ * layers with a warm(ctx, vp, w, o)
  * get it called (same o as draw(); paint your sprites, stamps may land anywhere). Used by main.js in idle time for
  * the next zoom steps.
  */
@@ -270,9 +331,9 @@ export function warmSprites(ctx, vp, w, opts = {}) {
     const { r0, r1, c0, c1 } = grid.range(vp.x0, vp.y0, vp.x1, vp.y1);
     const cells = [];
     for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) cells.push(r * grid.cols + c);
-    drawTerrainGlyphs(ctx, cells, w, { Rpx, s, lod });
+    drawTerrainGlyphs(ctx, cells, w, { Rpx, s, lod, planOnly: !!opts.warmOnly });
   }
-  drawCityTiles(ctx, w, Rpx, s, lod, opts.selectedCity || null, vp);
+  drawCityTiles(ctx, w, Rpx, s, lod, opts.selectedCity || null, vp, { warmOnly: opts.warmOnly });
   const layers = (opts.layers || []).filter((l) => typeof l.warm === "function" && layerActive(l, Rpx));
   if (layers.length) {
     const { r0, r1, c0, c1 } = grid.range(vp.x0, vp.y0, vp.x1, vp.y1);

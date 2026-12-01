@@ -66,7 +66,7 @@ const WARM = [255, 241, 196], COOL = [38, 52, 86];
 
 // --- entry point -------------------------------------------------------------------------------------------------
 
-export function drawTerrainGlyphs(ctx, cells, w, { Rpx, s, lod, bridges } = {}) {
+export function drawTerrainGlyphs(ctx, cells, w, { Rpx, s, lod, bridges, planOnly } = {}) {
   const R = w.grid.R;
   s = s ?? Rpx / R;
   Rpx = Rpx ?? R * s;
@@ -82,6 +82,18 @@ export function drawTerrainGlyphs(ctx, cells, w, { Rpx, s, lod, bridges } = {}) 
   bridges = bridges ?? !(Array.isArray(cells) && cells.length === 1);
   const env = { w, R, Rpx, lod, upx, bridges, ground: null, upright: null, memo: new Map() };
   const plans = planCache(w, `${lod}|${upx}|${Rpx}|${bridges}`);
+  // planOnly: work out the cells' stamps (that is what paints the sprites) but stamp nothing. A repaint in
+  // strips uses it to spread the painting of the glyphs over the frames (see render/map.js).
+  if (planOnly) {
+    for (const i of cells) {
+      if (plans.has(i)) continue;
+      env.ground = [];
+      env.upright = [];
+      planCell(env, i);
+      plans.set(i, { g: env.ground.length ? env.ground : NONE, u: env.upright.length ? env.upright : NONE });
+    }
+    return;
+  }
   for (const i of cells) {
     let pl = plans.get(i);
     if (!pl) {
@@ -176,7 +188,10 @@ function drawTextures(ctx, cells, w, s, dpr, lod, Rpx) {
   const sb = 2 ** Math.round(Math.log2(s));
   const m = new DOMMatrix([1 / (sb * dpr), 0, 0, 1 / (sb * dpr), 0, 0]);
   const base = TEX_ALPHA[lod] ?? 1;
-  for (const [key, list] of groups) {
+  // The families are filled in a fixed order, so the picture does not depend on which cells are in the list: a
+  // repaint in strips paints only the rows of its band, and the fills of two families meet at the hex edges.
+  for (const key of [...groups.keys()].sort()) {
+    const list = groups.get(key);
     const [fam, f] = key.split("|");
     // The LOD opacity is baked into the tile (see bakedAlpha), so the common case fills at globalAlpha 1.
     const pat = makePattern(ctx, `terrain-tex:${fam}@${base}`, TEX_SIZE, dpr, bakedAlpha(base, (g, size) => TEXTURES[fam](g, size)));
@@ -462,12 +477,21 @@ function drawFields(ctx, cells, w, s, dpr, lod, Rpx) {
   while (FIELD_T * sb * dpr > FIELD_TILE_MAX_PX && sb > 1 / 64) sb /= 2;
   const dpx = sb * dpr;
   const base = FIELD_ALPHA[lod] ?? 1;
-  const terrace = [...groups.values()][0]?.reg.terrace;
-  const pat = makePattern(ctx, `terrain-fields@${base}${terrace ? ":terrace" : ""}`, FIELD_T * sb, dpr, bakedAlpha(base, (g, size) => {
-    g.scale(size / FIELD_T, size / FIELD_T);
-    paintFieldTile(g, dpx, terrace);
-  }));
-  for (const { reg, foreign, cells: list } of groups.values()) {
+  // One pattern per kind of field (the terraced ones look different), and the regions are filled in a fixed
+  // order, so the picture does not depend on which cells are in the list: a repaint in strips paints only the rows
+  // of its band.
+  const pats = new Map();
+  const keys = [...groups.keys()].sort();
+  for (const key of keys) {
+    const { reg, foreign, cells: list } = groups.get(key);
+    let pat = pats.get(reg.terrace);
+    if (!pat) {
+      pat = makePattern(ctx, `terrain-fields@${base}${reg.terrace ? ":terrace" : ""}`, FIELD_T * sb, dpr, bakedAlpha(base, (g, size) => {
+        g.scale(size / FIELD_T, size / FIELD_T);
+        paintFieldTile(g, dpx, reg.terrace);
+      }));
+      pats.set(reg.terrace, pat);
+    }
     pat.setTransform(new DOMMatrix().translateSelf(reg.ox, reg.oy).rotateSelf(reg.ang / RAD).scaleSelf(1 / dpx));
     ctx.globalAlpha = foreign ? FOREIGN_ALPHA : 1;
     ctx.fillStyle = pat;

@@ -188,7 +188,7 @@ async function main() {
   // Tiles, glyphs, rivers, borders, labels and resources are rendered into an offscreen canvas covering the view
   // plus a margin. Panning blits it; zooming blits it scaled and re-renders once the camera settles.
   const cache = { cv: document.createElement("canvas"), key: null, vp: null, hits: { resources: [] } };
-  const cctx = cache.cv.getContext("2d");
+  let cctx = cache.cv.getContext("2d");
   // Each registered layer's id, visibility and own sig() are part of the key, so toggling or restyling a layer
   // re-renders the cache (and nothing else does).
   const layersSig = () => staticLayers.map((l) => {
@@ -233,6 +233,169 @@ async function main() {
     record(perf.static, performance.now() - t0);
   }
 
+  // --- progressive repaint ----------------------------------------------------------------------------------------
+  // A repaint at a new zoom level costs a few hundred milliseconds: the terrain and city sprites for that level have
+  // to be painted first, and the tiles and the grid have to be filled again. Done in one go it blocks the main thread
+  // and the map freezes for a moment. So the repaint is done in horizontal strips: every frame paints as many strips
+  // as fit in the frame budget, the old (blurry) bitmap stays on screen underneath, and the new picture sharpens
+  // strip by strip. The strips are drawn with the same code as the one-shot paint (render/map.js, phase by phase),
+  // so the finished picture is the same.
+  const REPAINT_SLICE_MS = 12; // the painting budget of one frame
+  const REPAINT_STRIP_MS = 16; // the wanted cost of one strip: the strip count follows the last repaint's cost
+  const REPAINT_MIN_STRIPS = 3;
+  const REPAINT_MAX_STRIPS = 24;
+  let job = null; // {cv, ctx, vp, key, scale, strips, i, over, hits, t0}
+  let lastTrace = []; // the frame costs of the last repaint, kept after it finished
+  let spareCv = null; // the canvas of the last repaint, reused by the next one
+  let scratchCv = null; // the canvas a strip is painted in before it is copied into the map
+  let warmCv = null; // a tiny scratch canvas for the sprite warm-up (the stamps land off it)
+
+  // The rows a strip may touch. grid.range() adds a row of margin on each side, so the art that spills over the seam
+  // is drawn by both strips.
+  const stripRows = (vp, y0, y1) => {
+    const g = w.grid;
+    const wy0 = vp.y0 + y0 / (vp.dpr * vp.s);
+    const wy1 = vp.y0 + y1 / (vp.dpr * vp.s);
+    const r = g.range(vp.x0, wy0, vp.x1, wy1);
+    return { r0: r.r0, r1: r.r1 };
+  };
+
+  // A cheap repaint gets few strips (they would be tiny anyway), an expensive one gets many: every strip has to fit
+  // in a frame, or the map would still freeze for a moment.
+  function stripCount() {
+    const last = perf.static.length ? perf.static[perf.static.length - 1] : 0;
+    const n = Math.ceil((last || REPAINT_STRIP_MS) / REPAINT_STRIP_MS);
+    return Math.max(REPAINT_MIN_STRIPS, Math.min(REPAINT_MAX_STRIPS, n));
+  }
+
+  function startJob(lead) {
+    const s = cam.scale;
+    const v = cam.view();
+    const m = CACHE_MARGIN / s;
+    const ox = lead ? lead[0] * PAN_LEAD * m : 0, oy = lead ? lead[1] * PAN_LEAD * m : 0;
+    const vp = {
+      x0: v.x0 - m + ox, y0: v.y0 - m + oy, x1: v.x1 + m + ox, y1: v.y1 + m + oy, s, dpr,
+      cssW: cam.w + 2 * CACHE_MARGIN, cssH: cam.h + 2 * CACHE_MARGIN,
+    };
+    const W = Math.ceil(vp.cssW * dpr), H = Math.ceil(vp.cssH * dpr);
+    let cv = spareCv;
+    if (!cv || cv.width !== W || cv.height !== H) {
+      cv = document.createElement("canvas");
+      cv.width = W;
+      cv.height = H;
+    }
+    spareCv = null;
+    // The canvas is reused from the last repaint, so it still holds that picture: clear it, or the strips that
+    // are not painted yet would show pieces of the old view.
+    const jctx = cv.getContext("2d");
+    jctx.setTransform(1, 0, 0, 1, 0, 0);
+    jctx.clearRect(0, 0, W, H);
+    if (!scratchCv) scratchCv = document.createElement("canvas");
+    if (scratchCv.width !== W || scratchCv.height !== H) {
+      scratchCv.width = W;
+      scratchCv.height = H;
+    }
+    if (!warmCv) {
+      warmCv = document.createElement("canvas");
+      warmCv.width = warmCv.height = 8; // only the sprite caches get painted
+    }
+    const strips = [];
+    const n = stripCount();
+    for (let k = 0; k < n; k++) {
+      const y0 = Math.round((H * k) / n);
+      const y1 = Math.round((H * (k + 1)) / n);
+      if (y1 <= y0) continue;
+      strips.push({ y0, y1, rows: stripRows(vp, y0, y1), rect: { x0: 0, y0, x1: W, y1 } });
+    }
+    // The shore covers the whole view, not one strip: it gets the cells of the whole view, as in a one-shot paint.
+    const view = w.grid.range(vp.x0, vp.y0, vp.x1, vp.y1);
+    const shoreCells = [];
+    for (let r = view.r0; r <= view.r1; r++) {
+      for (let c = view.c0; c <= view.c1; c++) shoreCells.push(r * w.grid.cols + c);
+    }
+    job = {
+      cv, ctx: jctx, scratch: scratchCv, scratchCtx: scratchCv.getContext("2d"), vp, key: cacheKey(), scale: s,
+      strips, i: 0, over: false, hits: {}, t0: performance.now(), shoreCells, trace: [],
+    };
+  }
+
+  // Paint as many strips as fit in the frame budget. Each strip is one horizontal band of the map: the water, the
+  // land, the grid and the terrain art of the rows it covers. A strip is painted into a scratch canvas and its band
+  // is then copied into the map pixel for pixel: clipping the canvas instead would smear the edges of the art that
+  // crosses the cut (a canvas clip is antialiased, so the picture would not be the same as a single pass).
+  function runJob() {
+    if (!job) return;
+    const t0 = performance.now();
+    const first = job.i;
+    while (job.i < job.strips.length) {
+      const strip = job.strips[job.i];
+      const band = { r0: strip.rows.r0, r1: strip.rows.r1 };
+      // Paint the sprites of this band first. Painting them is the expensive half of a repaint, and doing it
+      // here spreads it over the frames instead of one long frame at the end; the band itself is then mostly
+      // blits. warmOnly paints the sprites without stamping them.
+      if (typeof mapRender.warmSprites === "function") {
+        const k = dpr * job.vp.s;
+        const wy0 = job.vp.y0 + strip.y0 / k;
+        const wy1 = job.vp.y0 + strip.y1 / k;
+        mapRender.warmSprites(warmCv.getContext("2d"), { ...job.vp, y0: wy0, y1: wy1 }, w, {
+          lens: state.lens, selectedCity: state.selectedCity, layers: staticLayers, app, warmOnly: true,
+        });
+      }
+      const base = {
+        band, lens: state.lens, showResources: state.showResources, resourceFilter: state.resourceFilter,
+        selectedCity: state.selectedCity, layers: staticLayers, app,
+      };
+      const paint = (phase, zMin, zMax, fillBg) =>
+        drawStatic(job.scratchCtx, job.vp, w, { ...base, phase, layerZMin: zMin, layerZMax: zMax, fillBg, rect: strip.rect });
+      // One pass over the strip: the water, the land, the grid and the terrain art, in the order of a one-shot
+      // paint. The layers below the rivers' z are drawn along the way.
+      paint("strip", -Infinity, LAYER_Z.GLYPHS, true);
+      // Copy the band out of the scratch canvas into the map: the same pixels, one to one.
+      const h = strip.y1 - strip.y0;
+      job.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      job.ctx.drawImage(job.scratch, 0, strip.y0, job.cv.width, h, 0, strip.y0, job.cv.width, h);
+      job.i++;
+      if (performance.now() - t0 >= REPAINT_SLICE_MS) break;
+    }
+    // The last step: the parts that are painted over the whole map at once (rivers, borders, cities, fog, resources,
+    // place names and the registered layers).
+    if (job.i >= job.strips.length && !job.over) {
+      job.over = true;
+      drawStatic(job.ctx, job.vp, w, {
+        phase: "over", lens: state.lens, showResources: state.showResources, resourceFilter: state.resourceFilter,
+        selectedCity: state.selectedCity, hits: job.hits, layers: staticLayers, app, layerZMin: LAYER_Z.GLYPHS,
+        fillBg: false, // the strips have painted the background already
+        shoreCells: job.shoreCells, // the shore covers the whole view, not one strip
+      });
+    }
+    // What this frame cost: the browser tests look at it to see whether a frame got too long.
+    job.trace.push({ i: first, ms: Math.round(performance.now() - t0) });
+  }
+
+  // The new picture is done: it takes the place of the cache.
+  function finishJob() {
+    if (!job) return;
+    const ms = performance.now() - job.t0;
+    lastTrace = job.trace;
+    spareCv = cache.cv; // the old canvas is reused by the next repaint
+    cache.cv = job.cv;
+    cctx = job.ctx;
+    cache.vp = job.vp;
+    cache.key = job.key;
+    cache.hits = { resources: job.hits.resources || [] };
+    job = null;
+    record(perf.static, ms);
+    scheduleWarm();
+  }
+
+  // The lens or a toggle changed: the strips on the work canvas are stale.
+  function abortJob() {
+    if (!job) return;
+    lastTrace = job.trace;
+    spareCv = job.cv;
+    job = null;
+  }
+
   // Profile one static repaint by section (a dev aid): app.profileStatic() → {water: ms, land: ms, …}.
   // It paints into a scratch canvas, so the map on screen is untouched.
   function profileStatic() {
@@ -259,7 +422,7 @@ async function main() {
   // view settles, idle time paints them for the next zoom step in and out, a strip at a time, so a wheel notch or a
   // +/- key lands on warm caches. Any camera move, lens or toggle change abandons the remaining work.
   const WARM_STEPS = [1.25, 0.8]; // ~one wheel notch (e^±0.22) and one sprite bucket (2^±0.25) in, then out
-  const WARM_STRIPS = 6;
+  const WARM_STRIPS = 24; // the warm-up runs in idle time, so its chunks have to stay short
   const warm = { cv: null, ctx: null, handle: 0, jobs: [], sig: "" };
   const idle = typeof requestIdleCallback === "function"
     ? (fn) => requestIdleCallback(fn, { timeout: 2000 })
@@ -287,7 +450,7 @@ async function main() {
   }
   function runWarm(deadline) {
     warm.handle = 0;
-    if (document.hidden || cam.moving || gestureZoom || warm.sig !== warmSig()) { warm.jobs = []; return; }
+    if (document.hidden || cam.moving || gestureZoom || drag || job || warm.sig !== warmSig()) { warm.jobs = []; return; }
     if (!warm.cv) {
       warm.cv = document.createElement("canvas");
       warm.cv.width = warm.cv.height = 8; // stamps land off-canvas; only the sprite caches get painted
@@ -328,12 +491,28 @@ async function main() {
     // A pinch counts as moving: the scale changes every pointer event, and re-rendering each one would stall.
     const settling = moving || gestureZoom;
     const tooSoft = ratio > (cam.flight ? 2 : BLUR_LIMIT);
-    if (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || (settling && tooSoft)) {
+    const needPaint = !covers || (!settling && Math.abs(ratio - 1) > 1e-3) || (settling && tooSoft);
+    // Strips work while the camera holds still, and also while it only slides (a pan): the picture is anchored in
+    // world space, so it stays valid while the camera moves. A zoom changes the scale, and the strips would be
+    // painted for a scale the camera has already left.
+    const atRest = !moving && !gestureZoom && !drag && pointers.size === 0 && !cam.flight;
+    const panOnly = c && Math.abs(cam.scale - c.s) < 1e-9 && !gestureZoom && !cam.flight;
+    if (job && cacheKey() !== job.key) abortJob(); // the lens or a toggle changed: the strips are stale
+    if (job && Math.abs(cam.scale - job.scale) > 1e-9) abortJob(); // the camera zoomed on: the strips are the wrong size
+    if (needPaint && !job) {
       // A pure pan (same layer, same zoom) that ran off an edge: lead the new cache in that direction.
       const pan = sameKey && cam.scale === c.s && !gestureZoom
         ? [v.x0 < c.x0 ? -1 : v.x1 > c.x1 ? 1 : 0, v.y0 < c.y0 ? -1 : v.y1 > c.y1 ? 1 : 0] : null;
-      renderStatic(pan);
-      if (!settling) scheduleWarm();
+      if (c && (atRest || panOnly)) {
+        startJob(pan); // the old picture stays on screen while the new one is painted strip by strip
+      } else {
+        renderStatic(pan);
+        if (!settling) scheduleWarm();
+      }
+    }
+    if (job) {
+      runJob();
+      if (job && job.over) finishJob();
     }
 
     const vp = cache.vp;
@@ -345,6 +524,14 @@ async function main() {
     ctx.imageSmoothingEnabled = true;
     const [dx, dy] = cam.toScreen(vp.x0, vp.y0);
     ctx.drawImage(cache.cv, dx, dy, vp.cssW * k, vp.cssH * k);
+    // The new picture, strip by strip, on top of the old one: the strips that are done are sharp, the rest still
+    // shows the old (blurry) map underneath.
+    if (job) {
+      const jvp = job.vp;
+      const jk = cam.scale / jvp.s;
+      const [jx, jy] = cam.toScreen(jvp.x0, jvp.y0);
+      ctx.drawImage(job.cv, jx, jy, jvp.cssW * jk, jvp.cssH * jk);
+    }
 
     const s = cam.scale;
     ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (cam.w / 2 - cam.x * s), dpr * (cam.h / 2 - cam.y * s));
@@ -381,7 +568,7 @@ async function main() {
       lastUrlCamSig = urlCamSig;
       url.schedule();
     }
-    if (moving) requestDraw();
+    if (moving || job) requestDraw();
     else if (selectionAnimates() && !document.hidden && !animTimer) {
       // Keep the selected state's border highlight animating, at a gentle frame rate.
       animTimer = setTimeout(() => { animTimer = 0; requestDraw(); }, SELECT_ANIM_MS);
@@ -1310,6 +1497,13 @@ async function main() {
     loadCityDetail, // the City View's own fields (cities-detail.json)
     loadJobs, // the employment table (data/jobs.json), fetched after the first frame
     profileStatic, // dev aid: time one static repaint by section
+    // Dev aids: the state of the progressive repaint, the cached map and the view it was painted for (the browser
+    // tests use them).
+    repaintState: () => ({
+      running: !!job, strip: job?.i ?? -1, strips: job?.strips?.length ?? 0, trace: job?.trace ?? lastTrace,
+    }),
+    cacheImage: () => cache.cv.toDataURL("image/png"),
+    cacheView: () => cache.vp,
     w, cam, state, cityById, lensById,
     // drawing
     requestDraw,

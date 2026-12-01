@@ -49,12 +49,22 @@ export function drawWater(ctx, vp, w, cells, opts = {}) {
   const s = opts.s ?? vp.s;
   const Rpx = opts.Rpx ?? w.grid.R * s;
   const o = { ...opts, s, Rpx, lod: opts.lod ?? lodFor(Rpx), cells };
-  worldT(ctx, vp);
-  blendWaterTiles(ctx, w, cells, Rpx);
-  drawOceanTexture(ctx, vp, o);
-  worldT(ctx, vp);
-  drawWaterGlyphs(ctx, cells, w, o);
-  pendingShore = { w, cells, opts: o };
+  delete o.part;
+  // A repaint that runs in strips paints the water in several pieces (see render/map.js): "blend" is the soft
+  // water-colour blend, "texture" the ocean pattern, "glyphs" the per-cell decoration. Each piece is drawn on its
+  // own, in the same order as the one-shot draw, so the picture is the same.
+  const part = opts.part || "all";
+  if (part === "all" || part === "blend") {
+    worldT(ctx, vp);
+    blendWaterTiles(ctx, w, cells, Rpx);
+  }
+  if (part === "all" || part === "texture") drawOceanTexture(ctx, vp, o);
+  if (part === "all" || part === "glyphs") {
+    worldT(ctx, vp);
+    drawWaterGlyphs(ctx, cells, w, o);
+    // The shore is drawn later, with the rivers; queue the cells it covers.
+    pendingShore = { w, cells, opts: o };
+  }
 }
 
 /** Soften the steps between sea tiles of different depth: each sea cell whose colour differs from a sea neighbour
@@ -167,8 +177,10 @@ function makeMottleTile(dpr) {
   return cv;
 }
 
-/** Wave marks and mottling over the whole canvas, in screen pixels (same size at every zoom) but anchored to the
- *  world. Drawn before the land tiles, so only the water keeps them. Leaves the identity transform set. */
+/** Wave marks and mottling over the canvas, in screen pixels (same size at every zoom) but anchored to the world.
+ *  Drawn before the land tiles, so only the water keeps them. Leaves the identity transform set.
+ *  opts.rect  the part of the canvas to fill (device px): a repaint in strips fills only its own band. The pattern
+ *              is anchored to the world, not to the rectangle, so the band gets exactly the same pixels. */
 export function drawOceanTexture(ctx, vp, opts = {}) {
   const { s, dpr } = vp;
   if (!patterns || patterns.dpr !== dpr || patterns.ctx !== ctx) {
@@ -183,14 +195,17 @@ export function drawOceanTexture(ctx, vp, opts = {}) {
   const ox = -vp.x0 * s * dpr, oy = -vp.y0 * s * dpr;
   const Rpx = opts.Rpx ?? 20;
   const W = ctx.canvas.width, H = ctx.canvas.height;
+  const rect = opts.rect;
+  const rx = rect ? rect.x0 : 0, ry = rect ? rect.y0 : 0;
+  const rw = rect ? rect.x1 - rect.x0 : W, rh = rect ? rect.y1 - rect.y0 : H;
   patterns.mottle.setTransform(new DOMMatrix([1, 0, 0, 1, ox, oy]));
   ctx.fillStyle = patterns.mottle;
-  ctx.fillRect(0, 0, W, H);
+  ctx.fillRect(rx, ry, rw, rh);
   // Zoomed far out the marks are as big as a state: keep them quieter there.
   ctx.globalAlpha = Rpx < 6 ? 0.55 : Rpx < 10 ? 0.75 : 1;
   patterns.waves.setTransform(new DOMMatrix([1, 0, 0, 1, ox, oy]));
   ctx.fillStyle = patterns.waves;
-  ctx.fillRect(0, 0, W, H);
+  ctx.fillRect(rx, ry, rw, rh);
   ctx.globalAlpha = 1;
 }
 
@@ -256,6 +271,16 @@ export function drawWaterGlyphs(ctx, cells, w, opts = {}) {
 
   const lakes = new Path2D(), shelf = new Path2D();
   const drawn = cells instanceof Set ? cells : new Set(cells);
+  // The rows the view covers. A repaint in strips paints only the rows of its band, but the shelf glow of a coast
+  // cell reaches its ocean neighbour, which may be in a row outside the band: the glow is drawn when the neighbour
+  // is in the view, not when it is in the band.
+  const drawnRows = opts.drawnRows || null;
+  const cols = grid.cols;
+  const inDrawn = (j) => {
+    if (!drawnRows) return drawn.has(j);
+    const row = (j / cols) | 0;
+    return row >= drawnRows.r0 && row <= drawnRows.r1;
+  };
   const deep = []; // [x, y, alpha] soft depth blobs in lakes
   const crests = new Path2D(), glints = new Path2D();
   let nLake = 0, nShelf = 0, nCrest = 0, nGlint = 0;
@@ -277,7 +302,7 @@ export function drawWaterGlyphs(ctx, cells, w, opts = {}) {
       for (let d = 0; d < 6; d++) {
         const j = grid.neighbour(i, d);
         if (j < 0 || water[j] !== WATER_OCEAN) continue;
-        if (!drawn.has(j)) continue; // the glow spills onto that neighbour: only where it is drawn too
+        if (!inDrawn(j)) continue; // the glow spills onto that neighbour: only where it is drawn too
         shelf.moveTo(x + K[d][0], y + K[d][1]);
         shelf.lineTo(x + K[(d + 1) % 6][0], y + K[(d + 1) % 6][1]);
         nShelf++;
@@ -802,12 +827,15 @@ function ribbon(P, p, halfWidth) {
   P.closePath();
 }
 
-export function drawRivers(ctx, w, { s, Rpx, lod, lens = false }) {
+export function drawRivers(ctx, w, { s, Rpx, lod, lens = false, shoreCells = null }) {
   const R = w.grid?.R ?? (Rpx && s ? Rpx / s : 25);
   Rpx = Rpx ?? R * s;
   lod = lod ?? lodFor(Rpx);
-  // The shore queued by drawWater() goes first: it must follow the land tiles, and the rivers run over it.
-  if (pendingShore && pendingShore.w === w) {
+  // The shore goes first: it must follow the land tiles, and the rivers run over it. A repaint in strips paints the
+ // water in several pieces, so it hands the cells over (shoreCells) instead of using the queue.
+  if (shoreCells) {
+    drawShore(ctx, w, shoreCells, { s, Rpx, lod, lens });
+  } else if (pendingShore && pendingShore.w === w) {
     const q = pendingShore;
     drawShore(ctx, w, q.cells, { ...q.opts, s, Rpx, lod, lens });
   }
