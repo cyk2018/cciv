@@ -88,13 +88,20 @@ async function main() {
   function ensureLensValues(lens) {
     if (!lens || lens.values) return Promise.resolve(lens);
     if (!lensValues.has(lens.id)) {
-      lensValues.set(lens.id, loadJSON(`lenses/${lens.id}`, true).then((doc) => {
+      // A dropped connection must not leave the lens half-applied for the rest of the session: try once
+      // more, and if it still fails forget the attempt so the next pick starts over.
+      const load = (attemptsLeft) => loadJSON(`lenses/${lens.id}`, true).then((doc) => {
         if (doc && Array.isArray(doc.values)) {
           lens.values = doc.values;
           return lens;
         }
+        if (attemptsLeft > 0) {
+          return new Promise((res) => setTimeout(res, 600)).then(() => load(attemptsLeft - 1));
+        }
+        lensValues.delete(lens.id);
         return null;
-      }));
+      });
+      lensValues.set(lens.id, load(1));
     }
     return lensValues.get(lens.id);
   }
@@ -616,7 +623,11 @@ async function main() {
     if (lens && !lens.values) {
       dock.render(lens, null); // the legend says the data is loading
       ensureLensValues(lens).then((ready) => {
-        if (token !== lensToken || !ready) return;
+        if (token !== lensToken) return;
+        if (!ready) {
+          dock.renderFailed(lens, "数据没下载下来，请再点一次");
+          return;
+        }
         showLens(ready);
       });
       return;

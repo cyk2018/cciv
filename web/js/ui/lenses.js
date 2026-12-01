@@ -137,6 +137,7 @@ export function initLensDock(opts) {
   const legend = document.getElementById("legend");
   let active = null;
   let band = null;
+  let loadError = null; // set when a lens' values file could not be fetched
   let recent = (loadRecent() || DEFAULT_RECENT).filter((id) => byId.has(id));
   for (const l of lenses) if (recent.length < 3 && !recent.includes(l.id)) recent.push(l.id);
   recent = recent.slice(0, 3);
@@ -347,6 +348,15 @@ export function initLensDock(opts) {
     // picked; until they arrive the legend says so instead of drawing an empty histogram.
     if (!l.values) {
       legend.hidden = false;
+      if (loadError) {
+        legend.innerHTML = `
+          <div class="lg-head"><span class="lg-ic">${glyph(l, 18)}</span><span class="title">${esc(l.name)}</span></div>
+          <div class="desc">${esc(l.description || l.unit || "")}</div>
+          <div class="lg-hint" aria-live="polite">${esc(loadError)}</div>
+          <div class="lg-hint"><button class="chip" data-retry>再试一次</button></div>`;
+        legend.querySelector("[data-retry]").onclick = () => opts.onPick(active);
+        return;
+      }
       legend.innerHTML = `
         <div class="lg-head"><span class="lg-ic">${glyph(l, 18)}</span><span class="title">${esc(l.name)}</span></div>
         <div class="desc">${esc(l.description || l.unit || "")}</div>
@@ -517,8 +527,16 @@ export function initLensDock(opts) {
     render(lens, b = null) {
       active = lens;
       band = b;
+      loadError = null;
       renderQuick();
       if (!picker.hidden) renderPicker();
+      renderLegend();
+      showBand();
+    },
+    // The values file could not be fetched: say so instead of leaving the legend on "loading" forever.
+    renderFailed(lens, message) {
+      active = lens;
+      loadError = message;
       renderLegend();
       showBand();
     },
