@@ -22,6 +22,7 @@ import { initHelp } from "./app/help.js";
 // render/snapshot.js draws a whole view into any canvas.  It is a static import so that it travels
 // inside the bundle: as a dynamic import it was a separate request the map waited for at boot.
 import { renderToCanvas } from "./render/snapshot.js";
+import { terrainArtStats } from "./render/art/terrain.js";
 
 const { drawStatic, drawOverlay, OCEAN_BG } = mapRender;
 
@@ -56,6 +57,9 @@ const PAN_LEAD = 0.6; // a pan that runs off the cache re-renders it shifted thi
 const DOUBLE_MS = 260;
 const SELECT_ANIM_MS = 33; // ~30 fps while a state's border highlight animates
 const isMobile = () => matchMedia("(max-width: 700px)").matches;
+// How much a cached map may be scaled up before a gesture repaints it: past this the picture is too soft
+// to read, so it is worth the repaint even mid-gesture.
+const BLUR_LIMIT = 4;
 
 async function main() {
   const [world, cities, nation, lenses, resources, statesData] = await Promise.all([
@@ -222,6 +226,27 @@ async function main() {
     record(perf.static, performance.now() - t0);
   }
 
+  // Profile one static repaint by section (a dev aid): app.profileStatic() → {water: ms, land: ms, …}.
+  // It paints into a scratch canvas, so the map on screen is untouched.
+  function profileStatic() {
+    const timings = {};
+    const s = cam.scale;
+    const v = cam.view();
+    const m = CACHE_MARGIN / s;
+    const cv = document.createElement("canvas");
+    cv.width = Math.ceil((cam.w + 2 * CACHE_MARGIN) * dpr);
+    cv.height = Math.ceil((cam.h + 2 * CACHE_MARGIN) * dpr);
+    const vp = { x0: v.x0 - m, y0: v.y0 - m, x1: v.x1 + m, y1: v.y1 + m, s, dpr, cssW: cam.w + 2 * CACHE_MARGIN, cssH: cam.h + 2 * CACHE_MARGIN };
+    const t0 = performance.now();
+    drawStatic(cv.getContext("2d"), vp, w, {
+      lens: state.lens, showResources: state.showResources, resourceFilter: state.resourceFilter,
+      selectedCity: state.selectedCity, hits: {}, layers: staticLayers, app, timings,
+    });
+    timings.total = Math.round(performance.now() - t0);
+    for (const k of Object.keys(timings)) timings[k] = Math.round(timings[k]);
+    return timings;
+  }
+
   // --- sprite warm-up ----------------------------------------------------------------------------------------
   // The first render at a new zoom paints that zoom's terrain and city sprites (150-300 ms when zoomed in). Once the
   // view settles, idle time paints them for the next zoom step in and out, a strip at a time, so a wheel notch or a
@@ -287,10 +312,16 @@ async function main() {
     const sameKey = c && cache.key === cacheKey();
     const covers = sameKey && v.x0 >= c.x0 && v.y0 >= c.y0 && v.x1 <= c.x1 && v.y1 <= c.y1;
     const ratio = c ? cam.scale / c.s : 1;
-    // Re-render when the cache misses the view, when the zoom has settled, or when a zoom-in gets too blurry.
+    // The sharp picture is the settled one: a static repaint at a new zoom level costs a few hundred
+    // milliseconds, because the terrain and city sprites for that level have to be painted first.  So a
+    // gesture (a wheel scroll, a pinch, a drag) only blits the cached bitmap and the map repaints once the
+    // gesture settles — otherwise every notch of a fast scroll paid that repaint and the map stalled.
+    // A flight across the map is a long, deliberate move, so it keeps the old rule and repaints as soon as
+    // the picture would get too soft.
     // A pinch counts as moving: the scale changes every pointer event, and re-rendering each one would stall.
     const settling = moving || gestureZoom;
-    if (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || ratio > 2) {
+    const tooSoft = ratio > (cam.flight ? 2 : BLUR_LIMIT);
+    if (!covers || (!settling && Math.abs(ratio - 1) > 1e-3) || (settling && tooSoft)) {
       // A pure pan (same layer, same zoom) that ran off an edge: lead the new cache in that direction.
       const pan = sameKey && cam.scale === c.s && !gestureZoom
         ? [v.x0 < c.x0 ? -1 : v.x1 > c.x1 ? 1 : 0, v.y0 < c.y0 ? -1 : v.y1 > c.y1 ? 1 : 0] : null;
@@ -1267,6 +1298,7 @@ async function main() {
     loadCounties: () => loadData("counties"),
     loadCityDetail, // the City View's own fields (cities-detail.json)
     loadJobs, // the employment table (data/jobs.json), fetched after the first frame
+    profileStatic, // dev aid: time one static repaint by section
     w, cam, state, cityById, lensById,
     // drawing
     requestDraw,
@@ -1340,7 +1372,11 @@ async function main() {
     search, share, help, lensDock: dock, reports, pedia, minimap, shareInfo, url, perf,
     stats() {
       const avg = (a) => (a.length ? a.reduce((p, q) => p + q, 0) / a.length : 0);
-      return { staticAvg: avg(perf.static), staticLast: perf.static.at(-1), frameAvg: avg(perf.frame), frameLast: perf.frame.at(-1) };
+      return {
+        staticAvg: avg(perf.static), staticLast: perf.static.at(-1),
+        frameAvg: avg(perf.frame), frameLast: perf.frame.at(-1),
+        sprites: terrainArtStats(), // the tile-art sprite cache: hits, misses and the ms spent painting
+      };
     },
   });
   Object.defineProperties(app, {
